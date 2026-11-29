@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef struct {
     char **tokens;
@@ -12,11 +13,14 @@ typedef struct {
 } TokenArray;
 
 ssize_t read_line(char **line, size_t *cap);
-void evaluate(char *line, ssize_t len);
+void evaluate(char *line, ssize_t len, TokenArray *tokenArray);
 char *trim(char str[]);
 char *normalizeWhitespaces(char *str);
 TokenArray split(char *str);
 void printTokenArray(TokenArray args);
+TokenArray getPaths(char *line);
+char *searchInPaths(TokenArray paths, char *arg);
+bool checkMalloc(char *var);
 
 int main(int argc, char *argv[]) {
     setbuf(stdout, NULL);
@@ -24,13 +28,18 @@ int main(int argc, char *argv[]) {
     char *line = NULL;
     size_t cap = 0;
 
+    TokenArray tokenArray;
+
     while (true) {
         printf("$ ");
         ssize_t len = read_line(&line, &cap);
         if (len == -1)
             break;
         line = normalizeWhitespaces(line);
-        evaluate(line, len);
+        evaluate(line, len, &tokenArray);
+        free(tokenArray.tokens);
+
+        printf("\n");
     }
 
     free(line);
@@ -39,40 +48,121 @@ int main(int argc, char *argv[]) {
 
 ssize_t read_line(char **line, size_t *cap) {
     ssize_t len = getline(line, cap, stdin);
-    *line = trim(*line);
+    if (len != -1)
+        *line = trim(*line);
     return len;
 }
 
-void evaluate(char *line, ssize_t len) {
+void evaluate(char *line, ssize_t len, TokenArray *tokenArray) {
     char quit[] = "exit";
     char echo[] = "echo";
     char type[] = "type";
 
-    TokenArray tokenArray = split(line);
-    char *command = tokenArray.tokens[0];
+    *tokenArray = split(line);
+
+    if (tokenArray->size == 0)
+        return;
+
+    char *command = tokenArray->tokens[0];
 
     if (strcmp(command, quit) == 0)
         exit(0);
 
-    else if (tokenArray.size == 2) {
+    else if (tokenArray->size == 2 && strcmp(command, type) == 0) {
+        char *arg = tokenArray->tokens[1];
 
-        if (strcmp(command, type) && (strcmp(tokenArray.tokens[1], quit) ||
-                                      strcmp(tokenArray.tokens[1], echo) ||
-                                      strcmp(tokenArray.tokens[1], type)))
-            printf("%s is a shell builtin", tokenArray.tokens[1]);
-        else
-            printf("%s: not found", tokenArray.tokens[1]);
+        if (strcmp(arg, quit) == 0 || strcmp(arg, echo) == 0 ||
+            strcmp(arg, type) == 0) {
+            printf("%s is a shell builtin", arg);
+            return;
+        }
 
+        char *path = getenv("PATH");
+        if (path == NULL) {
+            printf("%s: not found", arg);
+            return;
+        }
+        char *copyPath = strdup(path);
+
+        TokenArray paths = getPaths(copyPath);
+        char *searchPath = searchInPaths(paths, arg);
+        if (searchPath != NULL) {
+            printf("%s is %s", arg, searchPath);
+        } else {
+            printf("%s: not found", arg);
+        }
+
+        free(copyPath);
+        free(paths.tokens);
+        free(searchPath);
+        return;
     }
 
     else if (strcmp(command, echo) == 0) {
-        for (size_t i = 1; i < tokenArray.size; i++)
-            printf("%s ", tokenArray.tokens[i]);
+        for (size_t i = 1; i < tokenArray->size; i++) {
+            if (i > 1)
+                printf(" ");
+            printf("%s", tokenArray->tokens[i]);
+        }
+
+        return;
     } else {
         printf("command not found");
     }
+}
 
-    printf("\n");
+char *searchInPaths(TokenArray paths, char *arg) {
+    size_t idx = 0;
+    size_t len = paths.size;
+    char *searchPath;
+
+    while (idx < len) {
+        char *token = *(paths.tokens + idx);
+
+        size_t lenTarget = strlen(token) + strlen(arg) + 2;
+        searchPath = malloc(lenTarget);
+        checkMalloc(searchPath);
+
+        searchPath[0] = '\0';
+        strcat(searchPath, token);
+        strcat(searchPath, "/");
+        strcat(searchPath, arg);
+
+        if (access(searchPath, X_OK) == 0) {
+            return searchPath;
+        } else
+            free(searchPath);
+        idx++;
+    }
+    return NULL;
+}
+
+TokenArray getPaths(char *path) {
+    TokenArray paths;
+    paths.tokens = malloc(sizeof(char *) * 5);
+    if (paths.tokens == NULL)
+        exit(1);
+    paths.size = 0;
+    paths.capacity = 5;
+
+    char *token = strtok(path, ":");
+    while (token != NULL) {
+        if (paths.size == paths.capacity) {
+            char **temp =
+                realloc(paths.tokens, sizeof(char *) * (paths.capacity + 5));
+            if (temp != NULL) {
+                paths.tokens = temp;
+                paths.capacity += 5;
+            } else {
+                exit(1);
+            }
+        }
+
+        *(paths.tokens + paths.size) = token;
+        paths.size++;
+        token = strtok(NULL, ":");
+    }
+    return paths;
 }
 
 char *trim(char *str) {
@@ -82,10 +172,9 @@ char *trim(char *str) {
         while (start <= end) {
             if (!isspace(*(str + start)) && !isspace(*(str + end)))
                 break;
-
-            if (isspace(*(str + start)))
+            else if (isspace(*(str + start)))
                 start++;
-            if (isspace(*(str + end)))
+            else if (end > 0 && isspace(*(str + end)))
                 end--;
         }
         size_t length = end - start + 1;
@@ -155,4 +244,11 @@ TokenArray split(char *str) {
         token = strtok(NULL, " \t\n");
     }
     return args;
+}
+
+bool checkMalloc(char *var) {
+    if (var != NULL)
+        return 0;
+    free(var);
+    exit(1);
 }
