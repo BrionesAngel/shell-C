@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 typedef struct {
@@ -21,6 +23,8 @@ void printTokenArray(TokenArray args);
 TokenArray getPaths(char *line);
 char *searchInPaths(TokenArray paths, char *arg);
 bool checkMalloc(char *var);
+char *isExec(char *arg);
+void checkMemoryTokens(TokenArray args);
 
 int main(int argc, char *argv[]) {
     setbuf(stdout, NULL);
@@ -38,8 +42,6 @@ int main(int argc, char *argv[]) {
         line = normalizeWhitespaces(line);
         evaluate(line, len, &tokenArray);
         free(tokenArray.tokens);
-
-        printf("\n");
     }
 
     free(line);
@@ -63,52 +65,77 @@ void evaluate(char *line, ssize_t len, TokenArray *tokenArray) {
     if (tokenArray->size == 0)
         return;
 
-    char *command = tokenArray->tokens[0];
+    char *arg = tokenArray->tokens[0];
 
-    if (strcmp(command, quit) == 0)
+    if (strcmp(arg, quit) == 0)
         exit(0);
 
-    else if (tokenArray->size == 2 && strcmp(command, type) == 0) {
-        char *arg = tokenArray->tokens[1];
+    else if (tokenArray->size == 2 && strcmp(arg, type) == 0) {
+        char *arg1 = tokenArray->tokens[1];
 
-        if (strcmp(arg, quit) == 0 || strcmp(arg, echo) == 0 ||
-            strcmp(arg, type) == 0) {
-            printf("%s is a shell builtin", arg);
+        if (strcmp(arg1, quit) == 0 || strcmp(arg1, echo) == 0 ||
+            strcmp(arg1, type) == 0) {
+            printf("%s is a shell builtin\n", arg1);
             return;
         }
 
-        char *path = getenv("PATH");
-        if (path == NULL) {
-            printf("%s: not found", arg);
-            return;
-        }
-        char *copyPath = strdup(path);
+        char *execPath = isExec(arg1);
 
-        TokenArray paths = getPaths(copyPath);
-        char *searchPath = searchInPaths(paths, arg);
-        if (searchPath != NULL) {
-            printf("%s is %s", arg, searchPath);
+        if (execPath != NULL) {
+            printf("%s is %s\n", arg1, execPath);
         } else {
-            printf("%s: not found", arg);
+            printf("%s: not found\n", arg1);
         }
 
-        free(copyPath);
-        free(paths.tokens);
-        free(searchPath);
+        free(execPath);
         return;
-    }
-
-    else if (strcmp(command, echo) == 0) {
+    } else if (strcmp(arg, echo) == 0) {
         for (size_t i = 1; i < tokenArray->size; i++) {
             if (i > 1)
                 printf(" ");
             printf("%s", tokenArray->tokens[i]);
         }
+        printf("\n");
 
         return;
     } else {
-        printf("command not found");
+        pid_t pid = fork();
+
+        if (pid == 0) {
+            int exec = execvp(arg, tokenArray->tokens);
+            if (exec == -1) {
+                printf("command not found\n");
+                _exit(1);
+            }
+        } else if (pid > 0) {
+            waitpid(pid, NULL, 0);
+        } else {
+            exit(1);
+        }
+
+        return;
     }
+
+    printf("command not found\n");
+}
+
+char *isExec(char *arg) {
+    char *path = getenv("PATH");
+    if (path == NULL) {
+        printf("%s: not found\n", arg);
+        return false;
+    }
+    char *copyPath = strdup(path);
+
+    TokenArray paths = getPaths(copyPath);
+    char *searchPath = searchInPaths(paths, arg);
+
+    free(copyPath);
+    free(paths.tokens);
+    if (searchPath == NULL)
+        return NULL;
+
+    return searchPath;
 }
 
 char *searchInPaths(TokenArray paths, char *arg) {
@@ -226,24 +253,31 @@ TokenArray split(char *str) {
     char *token = strtok(str, " \t\n");
 
     while (token != NULL) {
-        if (args.size == args.capacity) {
-            char **temp =
-                realloc(args.tokens, sizeof(char *) * (args.capacity + 5));
-
-            if (temp != NULL) {
-                args.tokens = temp;
-
-                args.capacity += 5;
-            } else
-                exit(1);
-        }
+        checkMemoryTokens(args);
 
         *(args.tokens + args.size) = token;
         args.size++;
 
         token = strtok(NULL, " \t\n");
     }
+
+    checkMemoryTokens(args);
+    *(args.tokens + args.size) = NULL;
     return args;
+}
+
+void checkMemoryTokens(TokenArray args) {
+    if (args.size == args.capacity) {
+        char **temp =
+            realloc(args.tokens, sizeof(char *) * (args.capacity + 5));
+
+        if (temp != NULL) {
+            args.tokens = temp;
+
+            args.capacity += 5;
+        } else
+            exit(1);
+    }
 }
 
 bool checkMalloc(char *var) {
