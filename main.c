@@ -1,4 +1,5 @@
 #include <ctype.h>
+#include <linux/limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -15,7 +16,7 @@ typedef struct {
 } TokenArray;
 
 ssize_t read_line(char **line, size_t *cap);
-void evaluate(char *line, ssize_t len, TokenArray *tokenArray);
+void evaluate(char *line, TokenArray *tokenArray);
 char *trim(char str[]);
 char *normalizeWhitespaces(char *str);
 TokenArray split(char *str);
@@ -26,7 +27,7 @@ bool checkMalloc(char *var);
 char *isExec(char *arg);
 void checkMemoryTokens(TokenArray args);
 
-int main(int argc, char *argv[]) {
+int main() {
     setbuf(stdout, NULL);
 
     char *line = NULL;
@@ -40,7 +41,7 @@ int main(int argc, char *argv[]) {
         if (len == -1)
             break;
         line = normalizeWhitespaces(line);
-        evaluate(line, len, &tokenArray);
+        evaluate(line, &tokenArray);
         free(tokenArray.tokens);
     }
 
@@ -55,10 +56,12 @@ ssize_t read_line(char **line, size_t *cap) {
     return len;
 }
 
-void evaluate(char *line, ssize_t len, TokenArray *tokenArray) {
+void evaluate(char *line, TokenArray *tokenArray) {
     char quit[] = "exit";
     char echo[] = "echo";
     char type[] = "type";
+    char pwd[] = "pwd";
+    char cd[] = "cd";
 
     *tokenArray = split(line);
 
@@ -70,11 +73,36 @@ void evaluate(char *line, ssize_t len, TokenArray *tokenArray) {
     if (strcmp(arg, quit) == 0)
         exit(0);
 
-    else if (tokenArray->size == 2 && strcmp(arg, type) == 0) {
+    else if (strcmp(arg, pwd) == 0) {
+        char cwd[PATH_MAX];
+
+        if (getcwd(cwd, sizeof(cwd)))
+            printf("%s\n", cwd);
+        else
+            perror("getcwd");
+        return;
+
+    } else if (tokenArray->size == 2 && strcmp(arg, cd) == 0) {
+        char *arg1 = tokenArray->tokens[1];
+
+        if (strcmp(arg1, "~") == 0) {
+            char *home = getenv("HOME");
+
+            if (home != NULL) {
+                if (chdir(home) != 0)
+                    perror("cd");
+            } else {
+                fprintf(stderr, "cd: HOME not set\n");
+            }
+        } else if (chdir(arg1) != 0)
+            perror("cd");
+        return;
+    } else if (tokenArray->size == 2 && strcmp(arg, type) == 0) {
         char *arg1 = tokenArray->tokens[1];
 
         if (strcmp(arg1, quit) == 0 || strcmp(arg1, echo) == 0 ||
-            strcmp(arg1, type) == 0) {
+            strcmp(arg1, type) == 0 || strcmp(arg1, pwd) == 0 ||
+            strcmp(arg1, cd) == 0) {
             printf("%s is a shell builtin\n", arg1);
             return;
         }
@@ -229,13 +257,6 @@ char *normalizeWhitespaces(char *str) {
         idx++;
     }
     return str;
-}
-
-void printTokenArray(TokenArray args) {
-    printf("size array: %zu\n", args.size);
-    for (ssize_t idx = 0; idx < args.size; idx++) {
-        printf("array %zu: %s\n", idx, *(args.tokens + idx));
-    }
 }
 
 TokenArray split(char *str) {
